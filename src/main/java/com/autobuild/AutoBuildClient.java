@@ -4,6 +4,7 @@ import com.autobuild.config.AutoBuildConfig;
 import com.autobuild.engine.AutoBuildEngine;
 import com.autobuild.gui.AutoBuildScreen;
 import com.autobuild.render.MarkerRenderer;
+import com.autobuild.schematic.LitematicaBridge;
 import com.autobuild.supply.SupplyManager;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -52,6 +53,10 @@ public class AutoBuildClient implements ClientModInitializer {
                 openGui(client);
             }
             while (dryRunKey.wasPressed()) {
+if (engine.getSchematic() == null && !LitematicaBridge.tryLoadSelected(client, config, engine)) {
+    continue;
+}
+
                 engine.runDryRun(client);
             }
             while (rotateKey.wasPressed()) {

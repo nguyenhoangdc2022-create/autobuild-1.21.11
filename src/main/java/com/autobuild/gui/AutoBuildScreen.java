@@ -4,6 +4,7 @@ import com.autobuild.analysis.MaterialCounter;
 import com.autobuild.config.AutoBuildConfig;
 import com.autobuild.engine.AutoBuildEngine;
 import com.autobuild.schematic.LitematicLoader;
+import com.autobuild.schematic.LitematicaBridge;
 import com.autobuild.schematic.SchematicData;
 import com.autobuild.supply.SupplyManager;
 import net.minecraft.client.gui.DrawContext;
@@ -170,6 +171,16 @@ public class AutoBuildScreen extends Screen {
             addBtn(cx + cw - 34, cy + 24, 32, 19, "▼", () -> {
                 if (listScrollOffset + 5 < schematicFiles.size()) listScrollOffset++;
                 rebuild();
+            });
+            addBtn(cx + cw - 70, cy + 56, 68, 22, "ĐỌC LITE", () -> {
+                if (client != null) {
+                    boolean ok = LitematicaBridge.tryLoadSelected(client, config, engine);
+                    lastMessage = ok
+                            ? ("Đã đồng bộ: " + engine.getSchematic().getName())
+                            : "Không đọc được từ Litematica (xem chat).";
+                    refreshFiles();
+                    rebuild();
+                }
             });
 
             SchematicData loaded = engine.getSchematic();
