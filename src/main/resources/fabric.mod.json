@@ -3,13 +3,16 @@
   "id": "autobuild",
   "version": "${version}",
   "name": "AutoBuild",
-  "description": "Schematic auto-builder inspired by Xlrw Printer, tailored for Fabric 1.21.11.",
+  "description": "Schematic auto-builder inspired by XLrw Printer, tailored for Fabric 1.21.11.",
   "environment": "client",
   "entrypoints": {
     "client": [
       "com.autobuild.AutoBuildClient"
     ]
   },
+  "mixins": [
+    "autobuild.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=0.16.0",
     "fabric-api": "*",
