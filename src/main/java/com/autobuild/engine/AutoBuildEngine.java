@@ -67,6 +67,10 @@ public class AutoBuildEngine {
     private final Set<BlockPos> placedScaffolds = new HashSet<>();
     private final Set<BlockPos> checkedChestsThisCycle = new HashSet<>();
 
+    private BlockPos pendingPillarPos = null;
+    private int pendingPillarTicks = 0;
+    private long lastScaffoldWarnMs = 0L;
+
     private int tickCooldown = 0;
     private long lastRefillClickMs = 0L;
     private int chestOpenWaitTicks = 0;
@@ -89,6 +93,8 @@ public class AutoBuildEngine {
         this.placedScaffolds.clear();
         this.checkedChestsThisCycle.clear();
         this.currentTarget = null;
+        this.pendingPillarPos = null;
+        this.pendingPillarTicks = 0;
         this.placedCached = 0;
         this.state = data == null ? State.IDLE : State.PAUSED;
         this.botElapsedMs = 0L;
@@ -142,6 +148,8 @@ public class AutoBuildEngine {
         }
         this.checkedChestsThisCycle.clear();
         this.missingItemToFetch = null;
+        this.pendingPillarPos = null;
+        this.pendingPillarTicks = 0;
         this.botStartTimeMs = System.currentTimeMillis();
         this.state = State.BUILDING;
     }
@@ -152,6 +160,8 @@ public class AutoBuildEngine {
         }
         botStartTimeMs = 0L;
         currentTarget = null;
+        pendingPillarPos = null;
+        pendingPillarTicks = 0;
         if (schematic != null && state != State.DONE) {
             state = State.PAUSED;
         } else if (schematic == null) {
@@ -177,7 +187,6 @@ public class AutoBuildEngine {
         tickCounter++;
         if (client.player == null || client.world == null || schematic == null) return;
 
-        // Cập nhật số block đã đặt định kỳ mỗi 10 tick cho mượt trên điện thoại
         if (tickCounter % 10 == 0 && config.anchorSet) {
             int count = 0;
             BlockPos anchor = config.getAnchorPos();
@@ -211,6 +220,11 @@ public class AutoBuildEngine {
         ClientPlayerEntity player = client.player;
         if (player == null || client.world == null || client.interactionManager == null) return;
 
+        if (pendingPillarPos != null) {
+            tickPendingPillar(client, player);
+            return;
+        }
+
         int maxLayer = schematic.getHeight() - 1;
         int startY = config.byLayer ? MathHelper.clamp(config.currentLayer, 0, maxLayer) : 0;
         int endY = config.byLayer ? startY : maxLayer;
@@ -223,6 +237,7 @@ public class AutoBuildEngine {
             for (SchematicData.BlockEntry e : schematic.getLayerBlocks(y)) {
                 BlockPos wPos = schematic.toWorldPos(e.relPos(), anchor, config.rotationDeg);
                 BlockState exp = schematic.toWorldState(e.state(), config.rotationDeg);
+                if (exp.getBlock().asItem() == Items.AIR) continue;
                 if (!client.world.getBlockState(wPos).isOf(exp.getBlock())) {
                     if (config.pistonLast && isDeferredBlock(exp.getBlock())) {
                         deferredPending.add(e);
@@ -235,14 +250,15 @@ public class AutoBuildEngine {
 
         List<SchematicData.BlockEntry> candidates = !normalPending.isEmpty() ? normalPending : deferredPending;
         if (candidates.isEmpty()) {
-            if (config.cleanScaffold && !placedScaffolds.isEmpty()) {
-                state = State.CLEANUP;
-                return;
-            }
+            // Lên tầng kế tiếp trước khi dọn kính để không tự phá chân đang đứng
             if (config.byLayer && config.autoNextLayer && config.currentLayer < maxLayer) {
                 config.currentLayer++;
                 config.save();
                 player.sendMessage(Text.literal("§a[AutoBuild] Chuyển lên tầng L" + config.currentLayer), false);
+                return;
+            }
+            if (config.cleanScaffold && !placedScaffolds.isEmpty()) {
+                state = State.CLEANUP;
                 return;
             }
             pause();
@@ -259,7 +275,6 @@ public class AutoBuildEngine {
         candidates.sort(Comparator.comparingDouble(e ->
                 Vec3d.ofCenter(schematic.toWorldPos(e.relPos(), anchor, config.rotationDeg)).squaredDistanceTo(eye)));
 
-        // Chọn block đầu tiên có vật liệu trong túi
         SchematicData.BlockEntry chosen = null;
         Item chosenItem = Items.AIR;
         for (SchematicData.BlockEntry e : candidates) {
@@ -272,56 +287,55 @@ public class AutoBuildEngine {
             }
         }
 
-        // Hết vật liệu trong túi -> tự đi rương nếu bật REFILL
         if (chosen == null) {
-            if (config.refill && !config.supplyChests.isEmpty()) {
-                Item need = schematic.toWorldState(candidates.getFirst().state(), config.rotationDeg).getBlock().asItem();
-                BlockPos chest = findNextUncheckedChest(need, player);
-                if (chest != null) {
-                    this.missingItemToFetch = need;
-                    this.activeChestTarget = chest;
-                    this.chestOpenWaitTicks = 0;
-                    this.refillClicksThisChest = 0;
-                    this.state = State.WALKING_TO_CHEST;
-                    return;
-                }
-                player.sendMessage(Text.literal("§e[AutoBuild] Đã kiểm tra hết rương tiếp tế. Tiếp tục với vật liệu hiện có."), false);
-            }
+            Item need = schematic.toWorldState(candidates.getFirst().state(), config.rotationDeg).getBlock().asItem();
+            if (tryStartRefill(player, need)) return;
             tickCooldown = 20;
             return;
         }
 
         BlockPos targetPos = schematic.toWorldPos(chosen.relPos(), anchor, config.rotationDeg);
         currentTarget = targetPos;
-        double dist = Vec3d.ofCenter(targetPos).distanceTo(eye);
+        Vec3d targetCenter = Vec3d.ofCenter(targetPos);
+        double dist = targetCenter.distanceTo(eye);
 
-        // Nếu xa hơn tầm đặt tay -> di chuyển lại gần nếu bật MOVE
+        BlockPos feet = player.getBlockPos();
+        int dy = targetPos.getY() - feet.getY();
+        double hDist = Math.hypot(targetCenter.x - player.getX(), targetCenter.z - player.getZ());
+
+        // Mục tiêu cao hơn 2 block -> nhảy bắc trụ kính dưới chân
+        if (config.scaffold && config.move && dy > 2 && (hDist <= 3.5 || player.horizontalCollision)) {
+            if (tryStartPillarUp(client, player)) return;
+        }
+
         if (dist > 4.4) {
             if (config.move) {
-                walkToward(player, Vec3d.ofCenter(targetPos));
+                if (config.scaffold && tryBridgeStep(client, player, targetCenter)) return;
+                walkToward(player, targetCenter);
             }
             return;
         }
 
-        // Tìm mặt tựa để đặt (hoặc đặt tạm scaffold kính xanh)
         BlockHitResult hit = findPlacementHit(client, targetPos);
         if (hit == null) {
             if (config.scaffold) {
                 BlockPos scPos = targetPos.down();
                 if (client.world.getBlockState(scPos).isReplaceable()) {
-                    Item scItem = getScaffoldItem();
-                    if (findItemSlot(player.getInventory(), scItem) != -1) {
+                    Item scItem = findAvailableScaffoldItem(player.getInventory());
+                    if (scItem != Items.AIR) {
                         BlockHitResult scHit = findPlacementHit(client, scPos);
                         if (scHit != null && selectAndPlace(client, scItem, scHit)) {
                             placedScaffolds.add(scPos);
                             tickCooldown = config.fast ? 1 : config.placeDelayTicks;
                             return;
                         }
+                    } else if (tryStartRefill(player, getScaffoldItem())) {
+                        return;
                     }
                 }
             }
             if (config.airPlace) {
-                hit = new BlockHitResult(Vec3d.ofCenter(targetPos), Direction.UP, targetPos, false);
+                hit = new BlockHitResult(targetCenter, Direction.UP, targetPos, false);
             } else {
                 tickCooldown = 4;
                 return;
@@ -335,6 +349,151 @@ public class AutoBuildEngine {
         }
     }
 
+    private boolean tryStartPillarUp(MinecraftClient client, ClientPlayerEntity player) {
+        if (client.world == null || !player.isOnGround()) return false;
+        BlockPos feet = player.getBlockPos();
+        BlockPos below = feet.down();
+        if (client.world.getBlockState(below).isReplaceable()) return false;
+        if (!client.world.getBlockState(feet).isReplaceable()) return false;
+        if (!client.world.getBlockState(feet.up(2)).isReplaceable()) return false;
+
+        Item scItem = findAvailableScaffoldItem(player.getInventory());
+        if (scItem == Items.AIR) {
+            if (tryStartRefill(player, getScaffoldItem())) return true;
+            warnNoGlass(player);
+            return false;
+        }
+
+        double ox = (feet.getX() + 0.5) - player.getX();
+        double oz = (feet.getZ() + 0.5) - player.getZ();
+        if (Math.hypot(ox, oz) > 0.25) {
+            player.setVelocity(ox * 0.25, player.getVelocity().y, oz * 0.25);
+        } else {
+            player.setVelocity(0, player.getVelocity().y, 0);
+        }
+
+        aimAt(player, Vec3d.ofCenter(below).add(0, 0.5, 0));
+        pendingPillarPos = feet;
+        pendingPillarTicks = 0;
+        player.jump();
+        return true;
+    }
+
+    private void tickPendingPillar(MinecraftClient client, ClientPlayerEntity player) {
+        if (client.world == null || pendingPillarPos == null) {
+            pendingPillarPos = null;
+            pendingPillarTicks = 0;
+            return;
+        }
+        pendingPillarTicks++;
+        if (pendingPillarTicks > 15
+                || (pendingPillarTicks > 3 && player.isOnGround())
+                || player.getY() < pendingPillarPos.getY() - 0.5) {
+            pendingPillarPos = null;
+            pendingPillarTicks = 0;
+            return;
+        }
+
+        double cx = pendingPillarPos.getX() + 0.5;
+        double cz = pendingPillarPos.getZ() + 0.5;
+        player.setVelocity((cx - player.getX()) * 0.2, player.getVelocity().y, (cz - player.getZ()) * 0.2);
+
+        BlockPos below = pendingPillarPos.down();
+        Vec3d topFace = Vec3d.ofCenter(below).add(0, 0.5, 0);
+        aimAt(player, topFace);
+
+        if (player.getY() >= pendingPillarPos.getY() + 1.01
+                && client.world.getBlockState(pendingPillarPos).isReplaceable()
+                && !client.world.getBlockState(below).isReplaceable()) {
+            Item scItem = findAvailableScaffoldItem(player.getInventory());
+            if (scItem != Items.AIR) {
+                BlockHitResult hit = new BlockHitResult(topFace, Direction.UP, below, false);
+                if (selectAndPlace(client, scItem, hit)) {
+                    placedScaffolds.add(pendingPillarPos);
+                    tickCooldown = config.fast ? 2 : Math.max(2, config.placeDelayTicks);
+                }
+            }
+            pendingPillarPos = null;
+            pendingPillarTicks = 0;
+        }
+    }
+
+    private boolean tryBridgeStep(MinecraftClient client, ClientPlayerEntity player, Vec3d targetCenter) {
+        if (client.world == null || !player.isOnGround()) return false;
+        double dx = targetCenter.x - player.getX();
+        double dz = targetCenter.z - player.getZ();
+        double len = Math.hypot(dx, dz);
+        if (len < 0.3) return false;
+
+        BlockPos feet = player.getBlockPos();
+        BlockPos ahead = new BlockPos(
+                MathHelper.floor(player.getX() + (dx / len) * 0.7),
+                feet.getY(),
+                MathHelper.floor(player.getZ() + (dz / len) * 0.7)
+        );
+        if (ahead.equals(feet)) return false;
+
+        BlockPos bridgeFeet = null;
+        if (ahead.getX() != feet.getX() && ahead.getZ() != feet.getZ()) {
+            BlockPos stepX = new BlockPos(ahead.getX(), feet.getY(), feet.getZ());
+            BlockPos stepZ = new BlockPos(feet.getX(), feet.getY(), ahead.getZ());
+            if (needsHighBridge(client, stepX)) bridgeFeet = stepX;
+            else if (needsHighBridge(client, stepZ)) bridgeFeet = stepZ;
+        } else if (needsHighBridge(client, ahead)) {
+            bridgeFeet = ahead;
+        }
+
+        if (bridgeFeet == null) return false;
+
+        player.setVelocity(0, player.getVelocity().y, 0);
+        BlockPos bridgeBlockPos = bridgeFeet.down();
+        Item scItem = findAvailableScaffoldItem(player.getInventory());
+        if (scItem == Items.AIR) {
+            if (tryStartRefill(player, getScaffoldItem())) return true;
+            warnNoGlass(player);
+            return true;
+        }
+
+        BlockHitResult hit = findPlacementHit(client, bridgeBlockPos);
+        if (hit != null && selectAndPlace(client, scItem, hit)) {
+            placedScaffolds.add(bridgeBlockPos);
+            tickCooldown = config.fast ? 1 : config.placeDelayTicks;
+            return true;
+        }
+        return false;
+    }
+
+    private boolean needsHighBridge(MinecraftClient client, BlockPos aheadFeet) {
+        if (client.world == null) return false;
+        if (!client.world.getBlockState(aheadFeet).isReplaceable()) return false;
+        return client.world.getBlockState(aheadFeet.down()).isReplaceable()
+                && client.world.getBlockState(aheadFeet.down(2)).isReplaceable()
+                && client.world.getBlockState(aheadFeet.down(3)).isReplaceable();
+    }
+
+    private boolean tryStartRefill(ClientPlayerEntity player, Item need) {
+        if (!config.refill || config.supplyChests.isEmpty() || need == Items.AIR) return false;
+        BlockPos chest = findNextUncheckedChest(need, player);
+        if (chest != null) {
+            this.missingItemToFetch = need;
+            this.activeChestTarget = chest;
+            this.chestOpenWaitTicks = 0;
+            this.refillClicksThisChest = 0;
+            this.state = State.WALKING_TO_CHEST;
+            return true;
+        }
+        player.sendMessage(Text.literal("§e[AutoBuild] Đã kiểm tra hết rương tiếp tế. Tiếp tục với vật liệu hiện có."), false);
+        return false;
+    }
+
+    private void warnNoGlass(ClientPlayerEntity player) {
+        long now = System.currentTimeMillis();
+        if (now - lastScaffoldWarnMs >= 5000L) {
+            lastScaffoldWarnMs = now;
+            player.sendMessage(Text.literal("§e[AutoBuild] Cần kính (lime_stained_glass hoặc glass) để bắc cầu lên cao."), false);
+        }
+    }
+
     private void tickWalkToChest(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.world == null || client.interactionManager == null || activeChestTarget == null) {
@@ -344,9 +503,7 @@ public class AutoBuildEngine {
         Vec3d chestVec = Vec3d.ofCenter(activeChestTarget);
         double dist = chestVec.distanceTo(player.getEyePos());
         if (dist > 3.8) {
-            if (config.move) {
-                walkToward(player, chestVec);
-            }
+            if (config.move) walkToward(player, chestVec);
             return;
         }
         aimAt(player, chestVec);
@@ -374,29 +531,22 @@ public class AutoBuildEngine {
 
         if (containerSize == 0) {
             chestOpenWaitTicks++;
-            if (chestOpenWaitTicks > 25) {
-                state = State.BUILDING;
-            }
+            if (chestOpenWaitTicks > 25) state = State.BUILDING;
             return;
         }
 
-        if (activeChestTarget != null) {
-            supply.snapshotOpenContainer(activeChestTarget, handler);
-        }
+        if (activeChestTarget != null) supply.snapshotOpenContainer(activeChestTarget, handler);
 
         long now = System.currentTimeMillis();
         if (now - lastRefillClickMs < config.refillDelayMs) return;
 
-        // Tránh lặp vô hạn khi túi đầy hoặc rương lag
         if (refillClicksThisChest < 54) {
             Set<Item> neededItems = schematic.getTotalItemCounts().keySet();
-            Item scItem = getScaffoldItem();
-
             for (int i = 0; i < Math.min(containerSize, handler.slots.size()); i++) {
                 ItemStack stack = handler.slots.get(i).getStack();
                 if (stack.isEmpty()) continue;
                 Item it = stack.getItem();
-                if ((it == missingItemToFetch || neededItems.contains(it) || (config.scaffold && it == scItem))
+                if ((it == missingItemToFetch || neededItems.contains(it) || (config.scaffold && isGlassScaffoldItem(it)))
                         && canFitInInventory(player.getInventory(), stack)) {
                     client.interactionManager.clickSlot(handler.syncId, i, 0, SlotActionType.QUICK_MOVE, player);
                     lastRefillClickMs = now;
@@ -406,11 +556,8 @@ public class AutoBuildEngine {
             }
         }
 
-        // Xong rương này -> đóng lại và tiếp tục xây
         player.closeHandledScreen();
-        if (activeChestTarget != null) {
-            supply.snapshotOpenContainer(activeChestTarget, handler);
-        }
+        if (activeChestTarget != null) supply.snapshotOpenContainer(activeChestTarget, handler);
         state = State.BUILDING;
         tickCooldown = 6;
     }
@@ -419,9 +566,7 @@ public class AutoBuildEngine {
         for (int i = 0; i < 36; i++) {
             ItemStack st = inv.getStack(i);
             if (st.isEmpty()) return true;
-            if (ItemStack.areItemsAndComponentsEqual(st, incoming) && st.getCount() < st.getMaxCount()) {
-                return true;
-            }
+            if (ItemStack.areItemsAndComponentsEqual(st, incoming) && st.getCount() < st.getMaxCount()) return true;
         }
         return false;
     }
@@ -432,16 +577,23 @@ public class AutoBuildEngine {
             state = State.BUILDING;
             return;
         }
-        Block scBlock = getScaffoldBlock();
-        placedScaffolds.removeIf(pos -> !client.world.getBlockState(pos).isOf(scBlock));
+        placedScaffolds.removeIf(pos ->
+                !isGlassScaffoldBlock(client.world.getBlockState(pos).getBlock()) || isSchematicBlockPos(pos));
         if (placedScaffolds.isEmpty()) {
             state = State.BUILDING;
             return;
         }
-        BlockPos scPos = placedScaffolds.iterator().next();
+        Vec3d eye = player.getEyePos();
+        BlockPos underFeet = player.getBlockPos().down();
+        BlockPos scPos = placedScaffolds.stream()
+                .filter(p -> !p.equals(underFeet))
+                .min(Comparator.comparingDouble(p -> Vec3d.ofCenter(p).
+squaredDistanceTo(eye)))
+                .orElse(placedScaffolds.iterator().next());
+
         currentTarget = scPos;
         Vec3d center = Vec3d.ofCenter(scPos);
-        if (center.distanceTo(player.getEyePos()) > 4.4) {
+        if (center.distanceTo(eye) > 4.4) {
             if (config.move) walkToward(player, center);
             return;
         }
@@ -454,7 +606,8 @@ public class AutoBuildEngine {
         Vec3d eye = player.getEyePos();
         return supply.getAllChests().stream()
                 .filter(pos -> !checkedChestsThisCycle.contains(pos))
-                .filter(pos -> supply.chestMightHaveItem(pos, needed))
+                .filter(pos -> supply.chestMightHaveItem(pos, needed)
+                        || (config.scaffold && isGlassScaffoldItem(needed) && supply.chestMightHaveItem(pos, Items.GLASS)))
                 .min(Comparator.comparingDouble(pos -> Vec3d.ofCenter(pos).squaredDistanceTo(eye)))
                 .orElse(null);
     }
@@ -462,7 +615,7 @@ public class AutoBuildEngine {
     private boolean selectAndPlace(MinecraftClient client, Item item, BlockHitResult hit) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.interactionManager == null) return false;
-        if (player.currentScreenHandler != player.playerScreenHandler) return false; // Đang mở rương/GUI khác
+        if (player.currentScreenHandler != player.playerScreenHandler) return false;
 
         int slot = findItemSlot(player.getInventory(), item);
         if (slot == -1) return false;
@@ -482,9 +635,7 @@ public class AutoBuildEngine {
             }
         }
 
-        if (config.fix || config.smoothAim) {
-            aimAt(player, hit.getPos());
-        }
+        if (config.fix || config.smoothAim) aimAt(player, hit.getPos());
 
         client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
         player.swingHand(Hand.MAIN_HAND);
@@ -507,7 +658,6 @@ public class AutoBuildEngine {
         }
         return null;
     }
-
     private void walkToward(ClientPlayerEntity player, Vec3d target) {
         double dx = target.x - player.getX();
         double dz = target.z - player.getZ();
@@ -522,9 +672,7 @@ public class AutoBuildEngine {
         if (len > 0.2) {
             double speed = 0.16;
             player.setVelocity(dx / len * speed, player.getVelocity().y, dz / len * speed);
-            if (player.isOnGround() && player.horizontalCollision) {
-                player.jump();
-            }
+            if (player.isOnGround() && player.horizontalCollision) player.jump();
         }
     }
 
@@ -560,7 +708,6 @@ public class AutoBuildEngine {
         }
         return 7;
     }
-
     private boolean isDeferredBlock(Block block) {
         return block instanceof PistonBlock
                 || block instanceof ObserverBlock
@@ -569,6 +716,44 @@ public class AutoBuildEngine {
                 || block instanceof RedstoneTorchBlock
                 || block instanceof WallTorchBlock
                 || block instanceof LeverBlock;
+    }
+
+    private boolean isSchematicBlockPos(BlockPos worldPos) {
+        if (schematic == null || !config.anchorSet) return false;
+        BlockPos anchor = config.getAnchorPos();
+        int relY = worldPos.getY() - anchor.getY();
+        if (relY < 0 || relY >= schematic.getHeight()) return false;
+        for (SchematicData.BlockEntry e : schematic.getLayerBlocks(relY)) {
+            if (e.state().getBlock().asItem() == Items.AIR) continue;
+            if (schematic.toWorldPos(e.relPos(), anchor, config.rotationDeg).equals(worldPos)) return true;
+        }
+        return false;
+    }
+
+    private boolean isGlassScaffoldBlock(Block block) {
+        if (block == Blocks.AIR) return false;
+        if (block == getScaffoldBlock()) return true;
+        String path = Registries.BLOCK.getId(block).getPath();
+        return path.equals("glass") || path.endsWith("_stained_glass");
+    }
+
+    private boolean isGlassScaffoldItem(Item item) {
+        if (item == Items.AIR) return false;
+        if (item == getScaffoldItem()) return true;
+        String path = Registries.ITEM.getId(item).getPath();
+        return path.equals("glass") || path.endsWith("_stained_glass");
+    }
+
+    private Item findAvailableScaffoldItem(PlayerInventory inv) {
+        Item primary = getScaffoldItem();
+        if (primary != Items.AIR && findItemSlot(inv, primary) != -1) return primary;
+        if (findItemSlot(inv, Items.GLASS) != -1) return Items.GLASS;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getStack(i);
+            if (st.isEmpty()) continue;
+            if (Registries.ITEM.getId(st.getItem()).getPath().endsWith("_stained_glass")) return st.getItem();
+        }
+        return Items.AIR;
     }
 
     private Block getScaffoldBlock() {
