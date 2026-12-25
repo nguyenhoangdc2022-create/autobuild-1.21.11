@@ -1,5 +1,7 @@
 package com.autobuild.engine;
 
+import com.autobuild.builder.SafeWalkState;
+
 import com.autobuild.analysis.DryRunSimulator;
 import com.autobuild.config.AutoBuildConfig;
 import com.autobuild.schematic.SchematicData;
@@ -152,9 +154,11 @@ public class AutoBuildEngine {
         this.pendingPillarTicks = 0;
         this.botStartTimeMs = System.currentTimeMillis();
         this.state = State.BUILDING;
+        SafeWalkState.setActive(config.scaffold);
     }
 
     public void pause() {
+        SafeWalkState.setActive(false);
         if (botStartTimeMs > 0 && state != State.PAUSED && state != State.IDLE && state != State.DONE) {
             botElapsedMs += System.currentTimeMillis() - botStartTimeMs;
         }
