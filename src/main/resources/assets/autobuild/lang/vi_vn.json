@@ -3,5 +3,11 @@
   "key.autobuild.menu": "Mở menu AutoBuild",
   "key.autobuild.dry_run": "Chạy thử (Dry Run)",
   "key.autobuild.rotate": "Xoay schematic 90°",
-  "key.autobuild.add_chest": "Thêm rương tiếp tế đang nhìn"
+  "key.autobuild.add_chest": "Thêm rương tiếp tế đang nhìn",
+  "key.autobuild.freelook": "Bật/tắt góc nhìn tự do (Freelook)",
+  "autobuild.msg.rotated": "§b[AutoBuild] Đã xoay schematic: %s°",
+  "autobuild.msg.freelook_on": "§a[AutoBuild] Freelook: BẬT",
+  "autobuild.msg.freelook_off": "§e[AutoBuild] Freelook: TẮT",
+  "autobuild.msg.no_glass": "§e[AutoBuild] Cần kính (lime_stained_glass hoặc glass) để bắc cầu lên cao.",
+  "autobuild.msg.build_done": "§a[AutoBuild] Đã xây xong schematic."
 }

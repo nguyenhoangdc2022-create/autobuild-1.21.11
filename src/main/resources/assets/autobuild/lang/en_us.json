@@ -1,7 +1,13 @@
 {
   "key.category.autobuild.controls": "AutoBuild",
   "key.autobuild.menu": "Open AutoBuild Menu",
-  "key.autobuild.dry_run": "Run Dry Run Simulation",
+  "key.autobuild.dry_run": "Dry Run Check",
   "key.autobuild.rotate": "Rotate Schematic 90°",
-  "key.autobuild.add_chest": "Add Looked-At Supply Chest"
+  "key.autobuild.add_chest": "Add Looked-At Supply Chest",
+  "key.autobuild.freelook": "Toggle Freelook",
+  "autobuild.msg.rotated": "§b[AutoBuild] Rotated schematic: %s°",
+  "autobuild.msg.freelook_on": "§a[AutoBuild] Freelook: ON",
+  "autobuild.msg.freelook_off": "§e[AutoBuild] Freelook: OFF",
+  "autobuild.msg.no_glass": "§e[AutoBuild] Need glass (lime_stained_glass or glass) to bridge/pillar up.",
+  "autobuild.msg.build_done": "§a[AutoBuild] Schematic build complete."
 }

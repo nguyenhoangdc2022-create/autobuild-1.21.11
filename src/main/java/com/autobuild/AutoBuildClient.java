@@ -1,8 +1,10 @@
 package com.autobuild;
 
+import com.autobuild.builder.SafeWalkState;
 import com.autobuild.config.AutoBuildConfig;
 import com.autobuild.engine.AutoBuildEngine;
 import com.autobuild.gui.AutoBuildScreen;
+import com.autobuild.gui.FreelookState;
 import com.autobuild.render.MarkerRenderer;
 import com.autobuild.schematic.LitematicaBridge;
 import com.autobuild.supply.SupplyManager;
@@ -31,6 +33,7 @@ public class AutoBuildClient implements ClientModInitializer {
     private static KeyBinding dryRunKey;
     private static KeyBinding rotateKey;
     private static KeyBinding addChestKey;
+    private static KeyBinding freelookKey;
 
     @Override
     public void onInitializeClient() {
@@ -47,34 +50,47 @@ public class AutoBuildClient implements ClientModInitializer {
                 "key.autobuild.rotate", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_R, CATEGORY));
         addChestKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.autobuild.add_chest", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, CATEGORY));
+        freelookKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.autobuild.freelook", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, CATEGORY));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openMenuKey.wasPressed()) {
                 openGui(client);
             }
             while (dryRunKey.wasPressed()) {
-if (engine.getSchematic() == null && !LitematicaBridge.tryLoadSelected(client, config, engine)) {
-    continue;
-}
-
+                if (engine.getSchematic() == null && !LitematicaBridge.tryLoadSelected(client, config, engine)) {
+                    continue;
+                }
                 engine.runDryRun(client);
             }
             while (rotateKey.wasPressed()) {
                 config.rotateClockwise();
                 config.save();
                 if (client.player != null) {
-                    client.player.sendMessage(Text.literal("§b[AutoBuild] Đã xoay schematic: " + config.rotationDeg + "°"), false);
+                    client.player.sendMessage(Text.translatable("autobuild.msg.rotated", config.rotationDeg), false);
                 }
             }
             while (addChestKey.wasPressed()) {
                 supplyManager.addLookedAtChest(client);
+            }
+            while (freelookKey.wasPressed()) {
+                if (client.player != null) {
+                    FreelookState.toggle(client.player.getYaw(), client.player.getPitch());
+                    client.player.sendMessage(Text.translatable(
+                            FreelookState.isEnabled() ? "autobuild.msg.freelook_on" : "autobuild.msg.freelook_off"
+                    ), true);
+                }
             }
 
             engine.tick(client);
             renderer.tickParticles(client, config, engine, supplyManager);
         });
 
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> engine.pause());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            engine.pause();
+            SafeWalkState.reset();
+            FreelookState.disable();
+        });
 
         HudRenderCallback.EVENT.register((drawContext, tickCounter) -> renderer.renderHud(drawContext, config, engine));
     }
