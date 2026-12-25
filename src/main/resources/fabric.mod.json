@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "autobuild",
+  "version": "${version}",
+  "name": "AutoBuild",
+  "description": "Schematic auto-builder inspired by Xlrw Printer, tailored for Fabric 1.21.11.",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.autobuild.AutoBuildClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "fabric-api": "*",
+    "minecraft": "~1.21.11",
+    "java": ">=21"
+  }
+}

@@ -1,0 +1,14 @@
+# Đổi tên file này thành gradle.properties HOẶC giữ nguyên gradle.properties đang có trong repo Fabric 1.21.11 của bạn.
+# Điền đúng các phiên bản tương ứng cho Minecraft 1.21.11 lấy từ https://fabricmc.net/develop/
+org.gradle.jvmargs=-Xmx2G
+org.gradle.parallel=true
+
+minecraft_version=1.21.11
+yarn_mappings=DIEN_BAN_YARN_1.21.11
+loader_version=DIEN_BAN_FABRIC_LOADER
+loom_version=DIEN_BAN_FABRIC_LOOM
+fabric_version=DIEN_BAN_FABRIC_API_1.21.11
+
+mod_version=1.0.0
+maven_group=com.autobuild
+archives_base_name=autobuild

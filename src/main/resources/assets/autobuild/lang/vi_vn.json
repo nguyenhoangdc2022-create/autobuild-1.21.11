@@ -1,0 +1,7 @@
+{
+  "key.category.autobuild.controls": "AutoBuild",
+  "key.autobuild.menu": "Mở menu AutoBuild",
+  "key.autobuild.dry_run": "Chạy thử (Dry Run)",
+  "key.autobuild.rotate": "Xoay schematic 90°",
+  "key.autobuild.add_chest": "Thêm rương tiếp tế đang nhìn"
+}

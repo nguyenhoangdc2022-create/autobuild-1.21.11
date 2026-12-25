@@ -1,0 +1,7 @@
+{
+  "key.category.autobuild.controls": "AutoBuild",
+  "key.autobuild.menu": "Open AutoBuild Menu",
+  "key.autobuild.dry_run": "Run Dry Run Simulation",
+  "key.autobuild.rotate": "Rotate Schematic 90°",
+  "key.autobuild.add_chest": "Add Looked-At Supply Chest"
+}
