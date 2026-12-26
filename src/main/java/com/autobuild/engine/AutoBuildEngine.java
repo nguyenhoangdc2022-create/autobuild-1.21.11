@@ -323,7 +323,7 @@ public class AutoBuildEngine {
         double hDist = Math.hypot(targetCenter.x - player.getX(), targetCenter.z - player.getZ());
 
         // Mục tiêu cao hơn 2 block -> nhảy bắc trụ kính dưới chân
-        if (config.scaffold && config.move && dy >= 2 && (hDist <= 3.5 || player.horizontalCollision)) {
+        if (config.scaffold && config.move && (dy >= 3 || (dy == 2 && (findPlacementHit(client, targetPos) == null || player.horizontalCollision))) && (hDist <= 3.5 || player.horizontalCollision)) {
             if (tryStartPillarUp(client, player)) return;
         }
 
@@ -368,12 +368,15 @@ public class AutoBuildEngine {
         }
     }
 
+    private int pillarCenterTicks = 0;
+
     private boolean tryStartPillarUp(MinecraftClient client, ClientPlayerEntity player) {
         if (client.world == null || !player.isOnGround()) return false;
         BlockPos feet = player.getBlockPos();
         BlockPos below = feet.down();
         if (client.world.getBlockState(below).isReplaceable()) return false;
         if (!client.world.getBlockState(feet).isReplaceable()) return false;
+        if (!client.world.getBlockState(feet.up(1)).isReplaceable()) return false;
         if (!client.world.getBlockState(feet.up(2)).isReplaceable()) return false;
 
         Item scItem = findAvailableScaffoldItem(player.getInventory());
@@ -385,11 +388,15 @@ public class AutoBuildEngine {
 
         double ox = (feet.getX() + 0.5) - player.getX();
         double oz = (feet.getZ() + 0.5) - player.getZ();
-        if (Math.hypot(ox, oz) > 0.25) {
-            player.setVelocity(ox * 0.25, player.getVelocity().y, oz * 0.25);
-        } else {
-            player.setVelocity(0, player.getVelocity().y, 0);
+        double offset = Math.hypot(ox, oz);
+        if (offset > 0.25 && pillarCenterTicks < 6) {
+            double spd = Math.min(0.15, offset * 0.5);
+            player.setVelocity(ox / offset * spd, player.getVelocity().y, oz / offset * spd);
+            pillarCenterTicks++;
+            return true;
         }
+        pillarCenterTicks = 0;
+        player.setVelocity(0, player.getVelocity().y, 0);
 
         aimAt(player, Vec3d.ofCenter(below).add(0, 0.5, 0));
         pendingPillarPos = feet;
@@ -490,6 +497,8 @@ public class AutoBuildEngine {
                 && client.world.getBlockState(aheadFeet.down(3)).isReplaceable();
     }
 
+    private long lastNoChestWarnMs = 0L;
+
     private boolean tryStartRefill(ClientPlayerEntity player, Item need) {
         if (!config.refill || config.supplyChests.isEmpty() || need == Items.AIR) return false;
         BlockPos chest = findNextUncheckedChest(need, player);
@@ -501,7 +510,11 @@ public class AutoBuildEngine {
             this.state = State.WALKING_TO_CHEST;
             return true;
         }
-        player.sendMessage(Text.literal("§e[AutoBuild] Đã kiểm tra hết rương tiếp tế. Tiếp tục với vật liệu hiện có."), false);
+        long now = System.currentTimeMillis();
+        if (now - lastNoChestWarnMs >= 10000L) {
+            lastNoChestWarnMs = now;
+            player.sendMessage(Text.literal("§e[AutoBuild] Đã kiểm tra hết rương tiếp tế. Tiếp tục với vật liệu hiện có."), false);
+        }
         return false;
     }
 
@@ -522,11 +535,18 @@ public class AutoBuildEngine {
         Vec3d chestVec = Vec3d.ofCenter(activeChestTarget);
         double dist = chestVec.distanceTo(player.getEyePos());
         if (dist > 3.8) {
-            if (config.move) walkToward(player, chestVec);
+            if (config.move) {
+                walkToward(player, chestVec);
+                return;
+            }
+            checkedChestsThisCycle.add(activeChestTarget);
+            state = State.BUILDING;
             return;
         }
-        aimAt(player, chestVec);
-        BlockHitResult bhr = new BlockHitResult(chestVec, Direction.UP, activeChestTarget, false);
+        Direction face = player.getEyePos().y < chestVec.y ? Direction.DOWN : Direction.UP;
+        Vec3d hitPos = chestVec.add(0, face == Direction.DOWN ? -0.5 : 0.5, 0);
+        aimAt(player, hitPos);
+        BlockHitResult bhr = new BlockHitResult(hitPos, face, activeChestTarget, false);
         client.interactionManager.interactBlock(player, Hand.MAIN_HAND, bhr);
         checkedChestsThisCycle.add(activeChestTarget);
         state = State.REFILLING;
@@ -656,7 +676,7 @@ squaredDistanceTo(eye)))
 
         if (config.fix || config.smoothAim) aimAt(player, hit.getPos());
 
-        client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit);
+        var _res = client.interactionManager.interactBlock(player, Hand.MAIN_HAND, hit); if (!_res.isAccepted()) return false;
         player.swingHand(Hand.MAIN_HAND);
         return true;
     }
