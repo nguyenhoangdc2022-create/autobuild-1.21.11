@@ -282,12 +282,27 @@ public class AutoBuildEngine {
         SchematicData.BlockEntry chosen = null;
         Item chosenItem = Items.AIR;
         for (SchematicData.BlockEntry e : candidates) {
+            BlockPos wp = schematic.toWorldPos(e.relPos(), anchor, config.rotationDeg);
+            if (Vec3d.ofCenter(wp).squaredDistanceTo(eye) > 4.2 * 4.2) break;
             Item item = schematic.toWorldState(e.state(), config.rotationDeg).getBlock().asItem();
-            if (item == Items.AIR) continue;
-            if (findItemSlot(player.getInventory(), item) != -1) {
-                chosen = e;
-                chosenItem = item;
-                break;
+            if (item == Items.AIR || findItemSlot(player.getInventory(), item) == -1) continue;
+            if (findPlacementHit(client, wp) == null) continue;
+            if (player.getBoundingBox().maxX > wp.getX() && player.getBoundingBox().minX < wp.getX() + 1.0
+                    && player.getBoundingBox().maxY > wp.getY() && player.getBoundingBox().minY < wp.getY() + 1.0
+                    && player.getBoundingBox().maxZ > wp.getZ() && player.getBoundingBox().minZ < wp.getZ() + 1.0) continue;
+            chosen = e;
+            chosenItem = item;
+            break;
+        }
+        if (chosen == null) {
+            for (SchematicData.BlockEntry e : candidates) {
+                Item item = schematic.toWorldState(e.state(), config.rotationDeg).getBlock().asItem();
+                if (item == Items.AIR) continue;
+                if (findItemSlot(player.getInventory(), item) != -1) {
+                    chosen = e;
+                    chosenItem = item;
+                    break;
+                }
             }
         }
 
@@ -308,11 +323,11 @@ public class AutoBuildEngine {
         double hDist = Math.hypot(targetCenter.x - player.getX(), targetCenter.z - player.getZ());
 
         // Mục tiêu cao hơn 2 block -> nhảy bắc trụ kính dưới chân
-        if (config.scaffold && config.move && dy > 2 && (hDist <= 3.5 || player.horizontalCollision)) {
+        if (config.scaffold && config.move && dy >= 2 && (hDist <= 3.5 || player.horizontalCollision)) {
             if (tryStartPillarUp(client, player)) return;
         }
 
-        if (dist > 4.4) {
+        if (dist > 4.2) {
             if (config.move) {
                 if (config.scaffold && tryBridgeStep(client, player, targetCenter)) return;
                 walkToward(player, targetCenter);
@@ -648,19 +663,34 @@ squaredDistanceTo(eye)))
 
     private BlockHitResult findPlacementHit(MinecraftClient client, BlockPos targetPos) {
         if (client.world == null) return null;
+        Vec3d eye = client.player != null ? client.player.getEyePos() : Vec3d.ofCenter(targetPos);
+        BlockHitResult bestFront = null;
+        double bestFrontDist = Double.MAX_VALUE;
+        BlockHitResult bestAny = null;
+        double bestAnyDist = Double.MAX_VALUE;
+        double maxReachSq = 4.5 * 4.5;
         for (Direction dir : Direction.values()) {
             BlockPos neighbor = targetPos.offset(dir);
-            if (!client.world.getBlockState(neighbor).isReplaceable()) {
-                Direction clickFace = dir.getOpposite();
-                Vec3d hitVec = Vec3d.ofCenter(neighbor).add(
-                        clickFace.getOffsetX() * 0.5,
-                        clickFace.getOffsetY() * 0.5,
-                        clickFace.getOffsetZ() * 0.5
-                );
-                return new BlockHitResult(hitVec, clickFace, neighbor, false);
+            if (client.world.getBlockState(neighbor).isReplaceable()) continue;
+            Direction clickFace = dir.getOpposite();
+            Vec3d hitVec = Vec3d.ofCenter(neighbor).add(
+                    clickFace.getOffsetX() * 0.5,
+                    clickFace.getOffsetY() * 0.5,
+                    clickFace.getOffsetZ() * 0.5);
+            double distSq = hitVec.squaredDistanceTo(eye);
+            if (distSq > maxReachSq) continue;
+            double dot = (eye.x - hitVec.x) * clickFace.getOffsetX()
+                    + (eye.y - hitVec.y) * clickFace.getOffsetY()
+                    + (eye.z - hitVec.z) * clickFace.getOffsetZ();
+            if (dot > 0.0 && distSq < bestFrontDist) {
+                bestFrontDist = distSq;
+                bestFront = new BlockHitResult(hitVec, clickFace, neighbor, false);
+            } else if (distSq < bestAnyDist) {
+                bestAnyDist = distSq;
+                bestAny = new BlockHitResult(hitVec, clickFace, neighbor, false);
             }
         }
-        return null;
+        return bestFront != null ? bestFront : bestAny;
     }
     private void walkToward(ClientPlayerEntity player, Vec3d target) {
         double dx = target.x - player.getX();
@@ -673,8 +703,9 @@ squaredDistanceTo(eye)))
             player.setYaw(targetYaw);
         }
         double len = Math.hypot(dx, dz);
-        if (len > 0.2) {
-            double speed = 0.16;
+        if (len > 0.25) {
+            double speed = Math.min(0.16, len * 0.45);
+            if (!player.isOnGround()) speed *= 0.85;
             player.setVelocity(dx / len * speed, player.getVelocity().y, dz / len * speed);
             if (player.isOnGround() && player.horizontalCollision) player.jump();
         }
