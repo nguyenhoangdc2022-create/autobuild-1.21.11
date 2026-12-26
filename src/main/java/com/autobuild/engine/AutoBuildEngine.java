@@ -370,6 +370,125 @@ public class AutoBuildEngine {
 
     private int pillarCenterTicks = 0;
 
+    private final java.util.Map<BlockPos, Long> failBlacklist = new java.util.HashMap<>();
+    private final java.util.Map<BlockPos, Integer> failCounts = new java.util.HashMap<>();
+    private final java.util.Map<BlockPos, Long> pendingVerify = new java.util.HashMap<>();
+    private long nextPillarAllowedMs = 0L;
+    private Item pickedItem = Items.AIR;
+    private BlockPos pickedPos = null;
+    private BlockHitResult pickedHit = null;
+    private boolean pickedAnyWithItem = false;
+    private Item pickedMissingItem = Items.AIR;
+
+    private void updateVerifyAndBlacklist(MinecraftClient client, long nowMs) {
+        if (client.world != null && !pendingVerify.isEmpty()) {
+            var it = pendingVerify.entrySet().iterator();
+            while (it.hasNext()) {
+                var en = it.next();
+                BlockPos p = en.getKey();
+                if (client.player != null && Vec3d.ofCenter(p).squaredDistanceTo(client.player.getEyePos()) > 256.0) {
+                    it.remove();
+                    continue;
+                }
+                if (!client.world.getBlockState(p).isReplaceable()) {
+                    failCounts.remove(p);
+                    failBlacklist.remove(p);
+                    it.remove();
+                } else if (nowMs >= en.getValue()) {
+                    it.remove();
+                    markPlaceFailed(p, nowMs);
+                }
+            }
+        }
+        if (!failBlacklist.isEmpty()) {
+            failBlacklist.entrySet().removeIf(en -> en.getValue() <= nowMs);
+        }
+    }
+
+    private void markPlaceFailed(BlockPos pos, long nowMs) {
+        BlockPos key = pos.toImmutable();
+        int fails = failCounts.merge(key, 1, Integer::sum);
+        long banMs = fails == 1 ? 1500L : (fails == 2 ? 4000L : 10000L);
+        failBlacklist.put(key, nowMs + banMs);
+    }
+
+    private boolean isBetterScan(BlockPos a, BlockPos b) {
+        if (a.getY() != b.getY()) return a.getY() < b.getY();
+        int sa = Math.floorDiv(a.getZ(), 4);
+        int sb = Math.floorDiv(b.getZ(), 4);
+        if (sa != sb) return sa < sb;
+        int xa = (sa & 1) == 0 ? a.getX() : -a.getX();
+        int xb = (sb & 1) == 0 ? b.getX() : -b.getX();
+        if (xa != xb) return xa < xb;
+        return a.getZ() < b.getZ();
+    }
+
+    private boolean isFrontFace(Vec3d eye, BlockHitResult hit) {
+        Vec3d pos = hit.getPos();
+        Direction f = hit.getSide();
+        return (eye.x - pos.x) * f.getOffsetX() + (eye.y - pos.y) * f.getOffsetY() + (eye.z - pos.z) * f.getOffsetZ() > 0.0;
+    }
+
+    private boolean hasSolidNeighbor(MinecraftClient client, BlockPos pos) {
+        if (client.world == null) return false;
+        for (Direction dir : Direction.values()) {
+            if (!client.world.getBlockState(pos.offset(dir)).isReplaceable()) return true;
+        }
+        return false;
+    }
+
+    private boolean pickSmartTarget(MinecraftClient client, ClientPlayerEntity player, Vec3d eye, java.lang.Iterable<SchematicData.BlockEntry> candidates, long nowMs) {
+        pickedItem = Items.AIR; pickedPos = null; pickedHit = null;
+        pickedAnyWithItem = false; pickedMissingItem = Items.AIR;
+        Item backItem = Items.AIR, adjItem = Items.AIR, anyItem = Items.AIR;
+        BlockPos backPos = null, adjPos = null, anyPos = null;
+        BlockHitResult backHit = null;
+        Item lastItem = Items.AIR; boolean lastHas = false;
+        var bb = player.getBoundingBox();
+        double maxSq = 4.2 * 4.2;
+        for (SchematicData.BlockEntry e : candidates) {
+            Item item = schematic.toWorldState(e.state(), config.rotationDeg).getBlock().asItem();
+            if (item == Items.AIR) continue;
+            boolean has = (item == lastItem) ? lastHas : (findItemSlot(player.getInventory(), item) != -1);
+            lastItem = item; lastHas = has;
+            if (!has) {
+                if (pickedMissingItem == Items.AIR) pickedMissingItem = item;
+                continue;
+            }
+            pickedAnyWithItem = true;
+            BlockPos wp = schematic.toWorldPos(e.relPos(), anchor, config.rotationDeg);
+            Long ban = failBlacklist.get(wp);
+            if (ban != null && ban > nowMs) continue;
+            if (pendingVerify.containsKey(wp)) continue;
+            boolean collides = bb.maxX > wp.getX() + 0.001 && bb.minX < wp.getX() + 0.999
+                    && bb.maxY > wp.getY() + 0.001 && bb.minY < wp.getY() + 0.999
+                    && bb.maxZ > wp.getZ() + 0.001 && bb.minZ < wp.getZ() + 0.999;
+            if (!collides && Vec3d.ofCenter(wp).squaredDistanceTo(eye) <= maxSq) {
+                BlockHitResult ch = findPlacementHit(client, wp);
+                if (ch != null) {
+                    if (isFrontFace(eye, ch)) {
+                        if (pickedPos == null || isBetterScan(wp, pickedPos)) {
+                            pickedPos = wp; pickedItem = item; pickedHit = ch;
+                        }
+                    } else if (pickedPos == null && (backPos == null || isBetterScan(wp, backPos))) {
+                        backPos = wp; backItem = item; backHit = ch;
+                    }
+                    continue;
+                }
+            }
+            if (pickedPos != null) continue;
+            if (anyPos == null || isBetterScan(wp, anyPos)) { anyPos = wp; anyItem = item; }
+            if (!collides && (adjPos == null || isBetterScan(wp, adjPos)) && hasSolidNeighbor(client, wp)) {
+                adjPos = wp; adjItem = item;
+            }
+        }
+        if (pickedPos != null) return true;
+        if (backPos != null) { pickedPos = backPos; pickedItem = backItem; pickedHit = backHit; return true; }
+        if (adjPos != null) { pickedPos = adjPos; pickedItem = adjItem; return true; }
+        if (anyPos != null) { pickedPos = anyPos; pickedItem = anyItem; return true; }
+        return false;
+    }
+
     private boolean tryStartPillarUp(MinecraftClient client, ClientPlayerEntity player) {
         if (client.world == null || !player.isOnGround()) return false;
         BlockPos feet = player.getBlockPos();
