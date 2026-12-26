@@ -464,12 +464,12 @@ public class AutoBuildEngine {
             BlockPos stepX = new BlockPos(ahead.getX(), feet.getY(), feet.getZ());
             BlockPos stepZ = new BlockPos(feet.getX(), feet.getY(), ahead.getZ());
             if (needsHighBridge(client, stepX)) bridgeFeet = stepX;
-            else if (needsHighBridge(client, stepZ)) bridgeFeet = stepZ;
+            else if (needsHighBridge(client, stepZ)) bridgeFeet = stepZ; else if (needsHighBridge(client, ahead)) bridgeFeet = ahead;
         } else if (needsHighBridge(client, ahead)) {
             bridgeFeet = ahead;
         }
 
-        if (bridgeFeet == null) return false;
+        if (bridgeFeet == null) { SafeWalkState.setAllowLedgeDrop(true); return false; } SafeWalkState.setAllowLedgeDrop(false);
 
         player.setVelocity(0, player.getVelocity().y, 0);
         BlockPos bridgeBlockPos = bridgeFeet.down();
@@ -712,7 +712,10 @@ squaredDistanceTo(eye)))
         }
         return bestFront != null ? bestFront : bestAny;
     }
+    private int walkJumpCooldown = 0;
+
     private void walkToward(ClientPlayerEntity player, Vec3d target) {
+        if (walkJumpCooldown > 0) walkJumpCooldown--;
         double dx = target.x - player.getX();
         double dz = target.z - player.getZ();
         float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
@@ -723,11 +726,37 @@ squaredDistanceTo(eye)))
             player.setYaw(targetYaw);
         }
         double len = Math.hypot(dx, dz);
-        if (len > 0.25) {
-            double speed = Math.min(0.16, len * 0.45);
-            if (!player.isOnGround()) speed *= 0.85;
-            player.setVelocity(dx / len * speed, player.getVelocity().y, dz / len * speed);
-            if (player.isOnGround() && player.horizontalCollision) player.jump();
+        if (len <= 0.25) {
+            SafeWalkState.setAllowLedgeDrop(false);
+            return;
+        }
+        MinecraftClient mc = MinecraftClient.getInstance();
+        BlockPos feet = player.getBlockPos();
+        BlockPos ahead = new BlockPos(
+                MathHelper.floor(player.getX() + (dx / len) * 0.7),
+                feet.getY(),
+                MathHelper.floor(player.getZ() + (dz / len) * 0.7));
+        boolean allowDrop = false;
+        boolean stepUpClear = false;
+        if (mc != null && mc.world != null && !ahead.equals(feet)) {
+            boolean highDrop = needsHighBridge(mc, ahead);
+            if (ahead.getX() != feet.getX() && ahead.getZ() != feet.getZ()) {
+                BlockPos sx = new BlockPos(ahead.getX(), feet.getY(), feet.getZ());
+                BlockPos sz = new BlockPos(feet.getX(), feet.getY(), ahead.getZ());
+                highDrop = highDrop || needsHighBridge(mc, sx) || needsHighBridge(mc, sz);
+            }
+            allowDrop = !highDrop;
+            stepUpClear = !mc.world.getBlockState(ahead).isReplaceable()
+                    && mc.world.getBlockState(ahead.up()).isReplaceable()
+                    && mc.world.getBlockState(ahead.up(2)).isReplaceable();
+        }
+        SafeWalkState.setAllowLedgeDrop(allowDrop);
+        double speed = Math.min(0.16, len * 0.45);
+        if (!player.isOnGround()) speed *= 0.85;
+        player.setVelocity(dx / len * speed, player.getVelocity().y, dz / len * speed);
+        if (player.isOnGround() && player.horizontalCollision && stepUpClear && walkJumpCooldown == 0) {
+            player.jump();
+            walkJumpCooldown = 10;
         }
     }
 
